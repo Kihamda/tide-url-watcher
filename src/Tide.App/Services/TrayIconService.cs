@@ -15,6 +15,9 @@ public sealed class TrayIconService : IDisposable
     private const uint NimDelete = 0x00000002;
     private const uint WmLButtonUp = 0x0202;
     private const uint WmRButtonUp = 0x0205;
+    private const uint ImageIcon = 1;
+    private const uint LrLoadFromFile = 0x00000010;
+    private const uint LrDefaultSize = 0x00000040;
     private const uint MfString = 0x00000000;
     private const uint MfSeparator = 0x00000800;
     private const uint TpmRightButton = 0x0002;
@@ -30,6 +33,7 @@ public sealed class TrayIconService : IDisposable
     private readonly SubclassProc _subclassProc;
     private nint _ownerHwnd;
     private nint _icon;
+    private bool _ownsIcon;
     private bool _visible;
     private Snapshot _snapshot = new();
     private RefreshServiceState? _state;
@@ -54,7 +58,7 @@ public sealed class TrayIconService : IDisposable
         _ownerHwnd = ownerHwnd;
         try
         {
-            _icon = LoadIcon(0, 32512);
+            _icon = LoadAppIcon();
             SetWindowSubclass(_ownerHwnd, _subclassProc, IconId, 0);
             var data = CreateNotifyData(Tooltip());
             _visible = Shell_NotifyIcon(NimAdd, ref data);
@@ -96,6 +100,26 @@ public sealed class TrayIconService : IDisposable
         }
 
         _visible = false;
+        if (_ownsIcon && _icon != 0)
+        {
+            DestroyIcon(_icon);
+        }
+    }
+
+    private nint LoadAppIcon()
+    {
+        if (AppIcon.TryGetIconPath(out var iconPath))
+        {
+            var icon = LoadImage(0, iconPath, ImageIcon, 0, 0, LrLoadFromFile | LrDefaultSize);
+            if (icon != 0)
+            {
+                _ownsIcon = true;
+                return icon;
+            }
+        }
+
+        _ownsIcon = false;
+        return LoadIcon(0, 32512);
     }
 
     private nint WindowSubclassProc(nint hWnd, uint message, nuint wParam, nint lParam, nuint subclassId, nuint refData)
@@ -235,6 +259,12 @@ public sealed class TrayIconService : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint LoadIcon(nint hInstance, nint lpIconName);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint LoadImage(nint hInst, string name, uint type, int cx, int cy, uint fuLoad);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(nint hIcon);
 
     [DllImport("user32.dll")]
     private static extern nint CreatePopupMenu();

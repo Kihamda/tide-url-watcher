@@ -74,6 +74,25 @@ var checks = new (string Name, Func<Task> Check)[]
         Equal("A thoughtful first release", story.Title);
         Equal("Gentle details.", story.Summary);
         Equal("https://example.com/journal/calm", story.Url);
+        True(!story.HasPublishedAt);
+        True(story.PublishedAt == story.DiscoveredAt);
+        return Task.CompletedTask;
+    }),
+    ("extracts visible article dates", () =>
+    {
+        const string html = """
+            <main>
+              <article>
+                <h2><a href="/journal/calm">A thoughtful dated release</a></h2>
+                <p>Gentle details.</p>
+                <time>2026.06.03</time>
+              </article>
+            </main>
+            """;
+        var story = FeedParser.ParseWebsite(html, "site", new Uri("https://example.com"))[0];
+        Equal("A thoughtful dated release", story.Title);
+        True(story.HasPublishedAt);
+        EqualInt(2026, story.PublishedAt.Year);
         return Task.CompletedTask;
     }),
     ("extracts JSON-LD article", () =>
@@ -88,21 +107,19 @@ var checks = new (string Name, Func<Task> Check)[]
         Equal("https://example.com/json.jpg", story.ImageUrl);
         return Task.CompletedTask;
     }),
-    ("uses og fallback", () =>
+    ("does not turn top page metadata into an article", () =>
     {
         const string html = """
             <html><head><meta property="og:title" content="Open graph title"><meta property="og:description" content="Open graph summary"><meta property="og:image" content="/og.png"><link rel="canonical" href="/canonical"></head></html>
             """;
-        var story = FeedParser.ParseWebsite(html, "site", new Uri("https://example.com/page"))[0];
-        Equal("Open graph title", story.Title);
-        Equal("Open graph summary", story.Summary);
-        Equal("https://example.com/canonical", story.Url);
-        Equal("https://example.com/og.png", story.ImageUrl);
+        var stories = FeedParser.ParseWebsite(html, "site", new Uri("https://example.com/page"));
+        Equal("0", stories.Count.ToString());
         return Task.CompletedTask;
     }),
     ("parses Japanese dates", () =>
     {
         EqualInt(2026, FeedParser.ParseDate("2026年6月3日")?.Year);
+        EqualInt(2026, FeedParser.ParseDate("2026.06.03")?.Year);
         return Task.CompletedTask;
     }),
     ("strips script style and markup", () =>
@@ -125,6 +142,34 @@ var checks = new (string Name, Func<Task> Check)[]
         Equal("old", merged[0].Id);
         True(merged[0].IsRead);
         True(merged[0].IsSaved);
+        return Task.CompletedTask;
+    }),
+    ("story timeline falls back to discovered time for undated stories", () =>
+    {
+        var dated = Story("dated", "source", "https://example.com/dated") with
+        {
+            PublishedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            DiscoveredAt = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero),
+            HasPublishedAt = true
+        };
+        var undated = Story("undated", "source", "https://example.com/undated") with
+        {
+            PublishedAt = new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero),
+            DiscoveredAt = new DateTimeOffset(2026, 6, 2, 0, 0, 0, TimeSpan.Zero),
+            HasPublishedAt = false
+        };
+
+        Equal("undated", new[] { dated, undated }.OrderByDescending(StoryTimeline.SortKey).First().Id);
+        return Task.CompletedTask;
+    }),
+    ("normalization removes saved website home stories", () =>
+    {
+        var source = Source("scout") with { Url = "https://www.scout.or.jp/" };
+        var home = Story("home", "scout", "https://scout.or.jp/") with { Title = "Page TOP" };
+        var article = Story("article", "scout", "https://scout.or.jp/news/release");
+        var normalized = new Snapshot { Sources = [source], Stories = [home, article] }.Normalize();
+        Equal("1", normalized.Stories.Count.ToString());
+        Equal("article", normalized.Stories[0].Id);
         return Task.CompletedTask;
     }),
     ("atomic save writes backup and removes tmp", async () =>

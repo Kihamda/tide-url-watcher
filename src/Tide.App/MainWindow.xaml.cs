@@ -458,7 +458,8 @@ public sealed partial class MainWindow : Window, INotifyPropertyChanged
                 return $"{story.Title} {story.Summary} {source?.Title} {story.Url}"
                     .Contains(_query, StringComparison.OrdinalIgnoreCase);
             })
-            .OrderByDescending(story => story.PublishedAt);
+            .OrderByDescending(StoryTimeline.SortKey)
+            .ThenByDescending(story => story.DiscoveredAt);
 
         StoryCards.Clear();
         foreach (var story in visibleStories)
@@ -971,8 +972,10 @@ public sealed class StoryCardViewModel
         SourceTitle = source.Title;
         Initial = string.IsNullOrWhiteSpace(source.Title) ? "?" : source.Title.Trim()[..1].ToUpperInvariant();
         Host = new Uri(story.Url).Host.Replace("www.", string.Empty, StringComparison.OrdinalIgnoreCase);
-        RelativeTime = MainWindowTime.Relative(story.PublishedAt);
-        DiscoveredText = $"発見 {MainWindowTime.Relative(story.DiscoveredAt)}";
+        RelativeTime = story.HasPublishedAt
+            ? $"公開 {MainWindowTime.Relative(story.PublishedAt)}"
+            : "公開日 不明";
+        DiscoveredText = $"取得 {MainWindowTime.Relative(story.DiscoveredAt)}";
         NewLabel = story.IsRead ? string.Empty : "NEW";
         SaveGlyph = story.IsSaved ? "◆" : "◇";
         ReadGlyph = story.IsRead ? "○" : "●";

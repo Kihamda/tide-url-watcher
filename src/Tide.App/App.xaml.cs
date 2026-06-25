@@ -66,6 +66,11 @@ public partial class App : Application
                 _logger,
                 args.Arguments);
             _window = mainWindow;
+            if (AppIcon.TryGetIconPath(out var iconPath))
+            {
+                _window.AppWindow.SetIcon(iconPath);
+            }
+
             _window.AppWindow.Resize(new SizeInt32(1280, 820));
 
             _notifications.Activated += (_, payload) =>

@@ -13,9 +13,25 @@ public static partial class FeedParser
     private static readonly string[] DateFormats =
     [
         "yyyy-MM-dd",
+        "yyyy-M-d",
         "yyyy/MM/dd",
+        "yyyy/M/d",
+        "yyyy.MM.dd",
+        "yyyy.M.d",
         "yyyy年M月d日",
         "yyyy年MM月dd日"
+    ];
+
+    private static readonly string[] DateTimeFormats =
+    [
+        "yyyy-MM-dd HH:mm",
+        "yyyy-M-d H:mm",
+        "yyyy/MM/dd HH:mm",
+        "yyyy/M/d H:mm",
+        "yyyy.MM.dd HH:mm",
+        "yyyy.M.d H:mm",
+        "yyyy年M月d日 HH:mm",
+        "yyyy年M月d日 H:mm"
     ];
 
     public static ParsedFeed? ParseFeed(string content, string sourceId, Uri feedUri)
@@ -100,19 +116,7 @@ public static partial class FeedParser
             return DeduplicateStories(stories).Take(40).ToArray();
         }
 
-        var title = MetaContent(html, "og:title") ?? PageTitle(html, pageUri.Host);
-        var canonical = CanonicalUrl(html, pageUri) ?? pageUri.ToString();
-        return
-        [
-            CreateStory(
-                sourceId,
-                title,
-                MetaContent(html, "description") ?? MetaContent(html, "og:description") ?? string.Empty,
-                canonical,
-                null,
-                ResolveOptional(pageUri, MetaContent(html, "og:image")),
-                canonical)
-        ];
+        return [];
     }
 
     public static Uri NormalizeUrl(string rawUrl)
@@ -183,10 +187,23 @@ public static partial class FeedParser
         }
 
         var trimmed = StripMarkup(value.Trim());
+        if (TryParseRelativeDate(trimmed, out var relative))
+        {
+            return relative;
+        }
+
         if (DateTimeOffset.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed) ||
             DateTimeOffset.TryParse(trimmed, CultureInfo.GetCultureInfo("ja-JP"), DateTimeStyles.AssumeLocal, out parsed))
         {
             return parsed.ToUniversalTime();
+        }
+
+        foreach (var format in DateTimeFormats)
+        {
+            if (DateTimeOffset.TryParseExact(trimmed, format, CultureInfo.GetCultureInfo("ja-JP"), DateTimeStyles.AssumeLocal, out parsed))
+            {
+                return parsed.ToUniversalTime();
+            }
         }
 
         foreach (var format in DateFormats)
@@ -338,10 +355,16 @@ public static partial class FeedParser
                 continue;
             }
 
+            if (LooksLikeNavigation(title, uri.ToString(), pageUri))
+            {
+                continue;
+            }
+
             var neighborhood = NearbyMarkup(containerHtml, link.Index);
             var summary = ParagraphRegex().Match(neighborhood).Groups[1].Value;
             var image = ImageRegex().Match(neighborhood).Groups[1].Value;
-            var published = TimeRegex().Match(neighborhood).Groups[1].Value;
+            var published = PublishedText(neighborhood);
+            var discoveredAt = DateTimeOffset.UtcNow.AddMilliseconds(-stories.Count);
             stories.Add(CreateStory(
                 sourceId,
                 title,
@@ -350,7 +373,8 @@ public static partial class FeedParser
                 published,
                 ResolveOptional(pageUri, image),
                 uri.ToString(),
-                uri.ToString()));
+                uri.ToString(),
+                discoveredAt));
         }
     }
 
@@ -368,21 +392,46 @@ public static partial class FeedParser
 
         return byUrl.Values
             .Where(story => !LooksLikeNavigation(story.Title, story.Url))
-            .OrderByDescending(story => story.PublishedAt)
+            .OrderByDescending(StoryTimeline.SortKey)
+            .ThenByDescending(story => story.DiscoveredAt)
             .ToList();
     }
 
-    private static bool LooksLikeNavigation(string title, string url)
+    private static bool LooksLikeNavigation(string title, string url, Uri? pageUri = null)
     {
         var text = title.Trim().ToLowerInvariant();
-        if (text is "home" or "about" or "contact" or "privacy" or "terms" or "login")
+        if (text is "home" or "top" or "about" or "contact" or "privacy" or "terms" or "login" or "ホーム" or "トップ" or "トップページ" ||
+            text.Contains("トップページ", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            if (pageUri is not null && SamePage(uri, pageUri))
+            {
+                return true;
+            }
+
+            var path = uri.AbsolutePath.TrimEnd('/');
+            if (path.Length == 0 && string.IsNullOrWhiteSpace(uri.Query))
+            {
+                return true;
+            }
+
+            if (path.EndsWith("/feed", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("/rss", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("/atom", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("/sitemap", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
         return url.Contains("/tag/", StringComparison.OrdinalIgnoreCase) ||
                url.Contains("/category/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("/author/", StringComparison.OrdinalIgnoreCase);
+               url.Contains("/author/", StringComparison.OrdinalIgnoreCase) ||
+               url.Contains("/page/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static Story CreateStory(
@@ -393,9 +442,11 @@ public static partial class FeedParser
         string? published,
         string? imageUrl,
         string? externalId = null,
-        string? canonicalUrl = null)
+        string? canonicalUrl = null,
+        DateTimeOffset? discoveredAt = null)
     {
-        var now = DateTimeOffset.UtcNow;
+        var discovered = discoveredAt ?? DateTimeOffset.UtcNow;
+        var parsedPublished = ParseDate(published);
         var normalizedUrl = NormalizeStoryUrl(url);
         var normalizedCanonical = NormalizeStoryUrl(canonicalUrl ?? normalizedUrl);
         return new Story
@@ -406,12 +457,98 @@ public static partial class FeedParser
             Summary = Truncate(StripMarkup(summary), 420),
             Url = normalizedUrl,
             ImageUrl = string.IsNullOrWhiteSpace(imageUrl) ? null : NormalizeStoryUrl(imageUrl),
-            PublishedAt = ParseDate(published) ?? now,
-            DiscoveredAt = now,
+            PublishedAt = parsedPublished ?? discovered,
+            HasPublishedAt = parsedPublished is not null,
+            DiscoveredAt = discovered,
             ExternalId = externalId,
             CanonicalUrl = normalizedCanonical
         };
     }
+
+    private static string? PublishedText(string markup)
+    {
+        foreach (Match match in TimeElementRegex().Matches(markup))
+        {
+            var value = FirstParseableDateText(
+                Attribute(match.Value, "datetime"),
+                Attribute(match.Value, "content"),
+                Attribute(match.Value, "aria-label"),
+                StripMarkup(match.Groups[1].Value));
+            if (value is not null)
+            {
+                return value;
+            }
+        }
+
+        foreach (Match match in DateElementRegex().Matches(markup))
+        {
+            var value = FirstParseableDateText(
+                Attribute(match.Value, "datetime"),
+                Attribute(match.Value, "content"),
+                Attribute(match.Value, "aria-label"),
+                StripMarkup(match.Groups[1].Value));
+            if (value is not null)
+            {
+                return value;
+            }
+        }
+
+        foreach (Match match in MetaTagRegex().Matches(markup))
+        {
+            var key = FirstNonEmpty(Attribute(match.Value, "property"), Attribute(match.Value, "name"), Attribute(match.Value, "itemprop"));
+            if (key is null ||
+                (!key.Contains("date", StringComparison.OrdinalIgnoreCase) &&
+                 !key.Contains("published", StringComparison.OrdinalIgnoreCase) &&
+                 !key.Contains("modified", StringComparison.OrdinalIgnoreCase) &&
+                 !key.Contains("updated", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var value = FirstParseableDateText(Attribute(match.Value, "content"));
+            if (value is not null)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FirstParseableDateText(params string?[] values) =>
+        values.FirstOrDefault(value => ParseDate(value) is not null);
+
+    private static bool TryParseRelativeDate(string value, out DateTimeOffset parsed)
+    {
+        var match = RelativeDateRegex().Match(value);
+        if (match.Success && int.TryParse(match.Groups["amount"].Value, out var amount))
+        {
+            parsed = match.Groups["unit"].Value switch
+            {
+                "秒" => DateTimeOffset.UtcNow.AddSeconds(-amount),
+                "分" => DateTimeOffset.UtcNow.AddMinutes(-amount),
+                "時間" => DateTimeOffset.UtcNow.AddHours(-amount),
+                "日" => DateTimeOffset.UtcNow.AddDays(-amount),
+                _ => DateTimeOffset.UtcNow
+            };
+            return true;
+        }
+
+        if (value.Contains("昨日", StringComparison.Ordinal))
+        {
+            parsed = DateTimeOffset.UtcNow.AddDays(-1);
+            return true;
+        }
+
+        parsed = default;
+        return false;
+    }
+
+    private static bool SamePage(Uri left, Uri right) =>
+        string.Equals(
+            NormalizeStoryUrl(left.ToString()).TrimEnd('/'),
+            NormalizeStoryUrl(right.ToString()).TrimEnd('/'),
+            StringComparison.OrdinalIgnoreCase);
 
     private static string? Value(XElement element, string localName) =>
         element.Elements().FirstOrDefault(child => child.Name.LocalName == localName)?.Value;
@@ -641,8 +778,14 @@ public static partial class FeedParser
     [GeneratedRegex("""<img\b[^>]*\b(?:src|data-src)=["']([^"']+)["']""", RegexOptions.IgnoreCase)]
     private static partial Regex ImageRegex();
 
-    [GeneratedRegex("""<time\b[^>]*\bdatetime=["']([^"']+)["']""", RegexOptions.IgnoreCase)]
-    private static partial Regex TimeRegex();
+    [GeneratedRegex("""<time\b[^>]*>([\s\S]*?)</time>""", RegexOptions.IgnoreCase)]
+    private static partial Regex TimeElementRegex();
+
+    [GeneratedRegex("""<(?:span|div|p)\b[^>]*(?:class|itemprop|property)=["'][^"']*(?:date|time|published|updated|post-date|entry-date)[^"']*["'][^>]*>([\s\S]*?)</(?:span|div|p)>""", RegexOptions.IgnoreCase)]
+    private static partial Regex DateElementRegex();
+
+    [GeneratedRegex("""(?<amount>\d{1,3})\s*(?<unit>秒|分|時間|日)前""")]
+    private static partial Regex RelativeDateRegex();
 
     [GeneratedRegex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOptions.IgnoreCase)]
     private static partial Regex TitleRegex();
