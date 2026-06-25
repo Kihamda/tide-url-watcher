@@ -299,7 +299,8 @@ public sealed class TideRepository
         }
 
         var ordered = stories.Values
-            .OrderByDescending(story => story.PublishedAt)
+            .OrderByDescending(StoryTimeline.SortKey)
+            .ThenByDescending(story => story.DiscoveredAt)
             .ToList();
         var saved = ordered.Where(story => story.IsSaved).ToList();
         var unsaved = ordered
@@ -307,7 +308,8 @@ public sealed class TideRepository
             .Take(Math.Max(0, maxStories - saved.Count));
         return saved
             .Concat(unsaved)
-            .OrderByDescending(story => story.PublishedAt)
+            .OrderByDescending(StoryTimeline.SortKey)
+            .ThenByDescending(story => story.DiscoveredAt)
             .ToList();
     }
 

@@ -65,6 +65,7 @@ public sealed record Story
     public required string Url { get; init; }
     public string? ImageUrl { get; init; }
     public required DateTimeOffset PublishedAt { get; init; }
+    public bool HasPublishedAt { get; init; } = true;
     public required DateTimeOffset DiscoveredAt { get; init; }
     public bool IsRead { get; init; }
     public bool IsSaved { get; init; }
@@ -91,28 +92,86 @@ public sealed record Snapshot
     public Snapshot Normalize()
     {
         var settings = (Settings ?? new AppSettings()).Normalize();
+        var sources = Sources
+            .Select(source => source with
+            {
+                IsEnabled = source.IsEnabled,
+                NotificationsEnabled = source.NotificationsEnabled,
+                CustomIntervalMinutes = source.CustomIntervalMinutes is null
+                    ? null
+                    : Math.Clamp(source.CustomIntervalMinutes.Value, 5, 1440)
+            })
+            .ToList();
+        var websiteSources = sources
+            .Where(source => source.Kind.Equals("website", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(source => source.Id, StringComparer.Ordinal);
         return this with
         {
             SchemaVersion = string.IsNullOrWhiteSpace(SchemaVersion) ? "2" : SchemaVersion,
             Settings = settings,
-            Sources = Sources
-                .Select(source => source with
-                {
-                    IsEnabled = source.IsEnabled,
-                    NotificationsEnabled = source.NotificationsEnabled,
-                    CustomIntervalMinutes = source.CustomIntervalMinutes is null
-                        ? null
-                        : Math.Clamp(source.CustomIntervalMinutes.Value, 5, 1440)
-                })
-                .ToList(),
+            Sources = sources,
             Stories = Stories
                 .Select(story => story with
                 {
                     CanonicalUrl = string.IsNullOrWhiteSpace(story.CanonicalUrl) ? story.Url : story.CanonicalUrl
                 })
+                .Where(story => !IsWebsiteHomeStory(story, websiteSources))
                 .ToList()
         };
     }
+
+    private static bool IsWebsiteHomeStory(Story story, IReadOnlyDictionary<string, Source> websiteSources)
+    {
+        if (!websiteSources.TryGetValue(story.SourceId, out var source))
+        {
+            return false;
+        }
+
+        return IsSameSiteHomeUrl(story.Url, source.Url) ||
+               IsSameSiteHomeUrl(story.CanonicalUrl, source.Url);
+    }
+
+    private static bool IsSameSiteHomeUrl(string? candidate, string sourceUrl)
+    {
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var candidateUri) ||
+            !Uri.TryCreate(sourceUrl, UriKind.Absolute, out var sourceUri))
+        {
+            return NormalizeComparableUrl(candidate) == NormalizeComparableUrl(sourceUrl);
+        }
+
+        return string.Equals(HostKey(candidateUri), HostKey(sourceUri), StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(PathKey(candidateUri), PathKey(sourceUri), StringComparison.OrdinalIgnoreCase) &&
+               string.IsNullOrWhiteSpace(candidateUri.Query);
+    }
+
+    private static string NormalizeComparableUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            ? $"{uri.Scheme.ToLowerInvariant()}://{HostKey(uri)}{PathKey(uri)}"
+            : value.Trim().TrimEnd('/').ToLowerInvariant();
+    }
+
+    private static string HostKey(Uri uri) =>
+        uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
+            ? uri.Host[4..].ToLowerInvariant()
+            : uri.Host.ToLowerInvariant();
+
+    private static string PathKey(Uri uri)
+    {
+        var path = Uri.UnescapeDataString(uri.AbsolutePath).TrimEnd('/');
+        return path.Length == 0 ? "/" : path.ToLowerInvariant();
+    }
+}
+
+public static class StoryTimeline
+{
+    public static DateTimeOffset SortKey(Story story) =>
+        story.HasPublishedAt ? story.PublishedAt : story.DiscoveredAt;
 }
 
 public sealed record FailedSource(string SourceId, string Title, string Message);

@@ -35,7 +35,8 @@ public static class NotificationPlanner
             .Where(story => !story.IsInitial)
             .Where(story => sources.TryGetValue(story.SourceId, out var source) &&
                             source is { IsEnabled: true, NotificationsEnabled: true })
-            .OrderByDescending(story => story.PublishedAt)
+            .OrderByDescending(StoryTimeline.SortKey)
+            .ThenByDescending(story => story.DiscoveredAt)
             .Take(12)
             .ToArray();
         if (targets.Length == 0)
